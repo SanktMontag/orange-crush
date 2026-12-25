@@ -41,12 +41,22 @@ pages = [
         icon=":material/insights:",
         help="Win-loss records by rink, start time, opponent, home or away, weekday, and more.",
     ),
+    st.Page(
+        "app_pages/goalie.py",
+        title="Goalie log",
+        icon=":material/sports_hockey:",
+        url_path="goalie",
+        help="My own goalie stats, entered game by game. Kept separate from the league database.",
+    ),
 ]
 
 page = st.navigation(pages, position="top")
 
-data = ui.get_data()
-with st.sidebar:
-    ui.data_freshness(data)
+# The goalie log has its own storage, so it neither needs nor waits on the
+# league snapshot.
+if page.url_path != "goalie":
+    data = ui.get_data()
+    with st.sidebar:
+        ui.data_freshness(data)
 
 page.run()
