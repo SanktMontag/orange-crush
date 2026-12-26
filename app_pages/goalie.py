@@ -58,13 +58,13 @@ def role_order(frame: pd.DataFrame) -> list[str]:
 
 
 SCORE_HELP = (
-    "Game score: shots faced, goals allowed and save percentage compared with other "
-    "goalies' games in the division. 50 is an average game."
+    "Game score: 50 is an average game, and each goal saved above average adds "
+    f"{gl.POINTS_PER_GOAL} points. Runs from 0 to 100."
 )
-GSAA_HELP = "Goals saved above what an average goalie in the division would have, on the same shots."
+GSAA_HELP = "Goals saved above what an average goalie would have, on the same shots."
 BASELINE_NOTE = (
-    "Game score and GSAA compare against division averages collected for Fall Winter 24/25 "
-    "and Summer 25. Other seasons use those two combined."
+    "Game score and GSAA compare against other goalies in the same season, not counting my "
+    "own games. The 40+ league has no averages yet, so its games use the overall average."
 )
 
 

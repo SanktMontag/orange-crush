@@ -16,7 +16,6 @@ from __future__ import annotations
 import hmac
 import math
 import os
-from dataclasses import dataclass
 from datetime import date
 from urllib.parse import quote, unquote
 
@@ -38,34 +37,33 @@ FORM_PAR = 0.87
 FORM_WINDOW = 5
 
 
-@dataclass(frozen=True)
-class Baseline:
-    """Average and spread of single-game goalie lines across a division."""
+MAIN_LEAGUE = "main"
+OVER_40 = "40+"
+# The team whose games define the 40+ league: its opponents play there too.
+OVER_40_TEAM = "Old Navy"
 
-    sa_mean: float
-    sa_sd: float
-    ga_mean: float
-    ga_sd: float
-    sv_pct_mean: float
-    sv_pct_sd: float
-    pooled_sv_pct: float
-    """Total saves over total shots, which GSAA is measured against."""
-
-
-# Every goalie's games in the division, collected by hand in Goalie_Stats.xlsx:
-# sheet "10" (92 games) and sheet "9B" (88 games).
-BASELINES = {
-    "Fall Winter 24/25": Baseline(
-        24.108696, 9.418364, 3.010870, 2.647782, 0.876836, 0.100625, 0.875113
-    ),
-    "Summer 25": Baseline(
-        23.829545, 8.399434, 4.204545, 2.598772, 0.821635, 0.095058, 0.823557
-    ),
+# Shots faced and goals allowed by *other* goalies, by season and league. My own
+# games are left out so I'm not compared with myself. To add a season or the 40+
+# league, add a row; anything missing falls back to the overall average.
+OTHER_GOALIES = {
+    # Goalie_Stats.xlsx: sheet "10" (79 games) and sheet "9B" (75 games).
+    ("Fall Winter 24/25", MAIN_LEAGUE): (2009, 259),
+    ("Summer 25", MAIN_LEAGUE): (1717, 313),
+    # Orange Crush scoresheets in the league database, through Dec 13, 2026.
+    ("Fall Winter 25/26", MAIN_LEAGUE): (834, 115),
+    ("Summer 26", MAIN_LEAGUE): (428, 66),
+    ("Fall Winter 26/27", MAIN_LEAGUE): (282, 36),
 }
-# Both sheets combined (180 games), for seasons without a division sheet.
-DEFAULT_BASELINE = Baseline(
-    23.972222, 8.935840, 3.594444, 2.690926, 0.849849, 0.101756, 0.850058
+# Each season's average is blended with this many shots at the overall average,
+# so a small sample can't swing it. Fitted to how much the seasons above differ.
+PRIOR_SHOTS = 363
+OVERALL_GOAL_RATE = sum(g for _, g in OTHER_GOALIES.values()) / sum(
+    shots for shots, _ in OTHER_GOALIES.values()
 )
+
+# Game score points per goal saved. Across the 214 games above, one standard
+# deviation of GSAA is about 2.3 goals, so 25 points is about one deviation.
+POINTS_PER_GOAL = 10
 
 COLUMNS = [
     "goalie_game_id", "season", "game_date", "game_type", "team", "is_sub",
@@ -135,9 +133,9 @@ def _shape(games: pd.DataFrame) -> pd.DataFrame:
     games["role"] = games["team"].where(~games["is_sub"], SUB)
     games["sv_pct"] = (games["sv"] / games["sa"].replace(0, pd.NA)).astype("Float64")
     ratings = [
-        _rate(season, sa, sv) if played else (None, None)
-        for season, sa, sv, played in zip(
-            games["season"], games["sa"], games["sv"], games["played"]
+        _rate(season, league, sa, sv) if played else (None, None)
+        for season, league, sa, sv, played in zip(
+            games["season"], _leagues(games), games["sa"], games["sv"], games["played"]
         )
     ]
     games["game_score"] = pd.array([score for score, _ in ratings], dtype="Int64")
@@ -145,25 +143,35 @@ def _shape(games: pd.DataFrame) -> pd.DataFrame:
     return games
 
 
-def _rate(season: str, sa: int, sv: int) -> tuple[int | None, float | None]:
+def _leagues(games: pd.DataFrame) -> pd.Series:
+    """Which league each game was in, worked out from who was playing.
+
+    A game is 40+ when both teams are Old Navy or someone Old Navy has played,
+    which also catches sub games in that league.
+    """
+    over_40 = {OVER_40_TEAM, *games.loc[games["team"].eq(OVER_40_TEAM), "opponent"]}
+    both = games["team"].isin(over_40) & games["opponent"].isin(over_40)
+    return both.map({True: OVER_40, False: MAIN_LEAGUE})
+
+
+def expected_goal_rate(season: str, league: str) -> float:
+    """Share of shots an average goalie lets in, for one season and league."""
+    shots, goals = OTHER_GOALIES.get((season, league), (0, 0))
+    return (goals + PRIOR_SHOTS * OVERALL_GOAL_RATE) / (shots + PRIOR_SHOTS)
+
+
+def _rate(season: str, league: str, sa: int, sv: int) -> tuple[int | None, float | None]:
     """Game score and goals saved above average for one game.
 
-    Game score puts shots faced (25%), goals allowed (25%) and save percentage
-    (50%) on a common scale, where 50 is an average game in the division and 25
-    points is one standard deviation. Uses goals the goalie allowed (SA - SV),
-    so empty-net and shootout goals don't count.
+    GSAA is the goals an average goalie would allow on the same shots, minus the
+    goals allowed (SA - SV, so empty-net goals don't count). Game score is 50
+    plus 10 points per goal saved, kept between 0 and 100.
     """
     if pd.isna(sa) or pd.isna(sv) or sa == 0:
         return None, None
-    base = BASELINES.get(season, DEFAULT_BASELINE)
-    allowed = sa - sv
-    z = (
-        0.25 * (sa - base.sa_mean) / base.sa_sd
-        - 0.25 * (allowed - base.ga_mean) / base.ga_sd
-        + 0.50 * (sv / sa - base.sv_pct_mean) / base.sv_pct_sd
-    )
-    # Round halves up, as the spreadsheet does.
-    return math.floor(25 * z + 50.5), float(sa * (1 - base.pooled_sv_pct) - allowed)
+    gsaa = float(sa * expected_goal_rate(season, league) - (sa - sv))
+    score = math.floor(50 + POINTS_PER_GOAL * gsaa + 0.5)
+    return min(100, max(0, score)), gsaa
 
 
 def save_game(values: dict, goalie_game_id: int | None = None) -> None:
