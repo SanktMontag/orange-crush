@@ -63,6 +63,7 @@ def read_rows(path: Path) -> list[dict]:
                 "ga": ga if result else None,
                 "sa": sa if result else None,
                 "sv": sv if result else None,
+                "opp_sa": None,
                 "notes": None,
             }
         )

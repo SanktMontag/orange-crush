@@ -8,6 +8,7 @@ the league snapshot in ``lib.db``.
 Each row is one game from the goalie's point of view. ``gf``/``ga`` are the
 final score and ``sa``/``sv`` are the goalie's own shots against and saves; the
 two can disagree (an empty-net goal counts in GA but not against the goalie).
+``opp_sa`` is the shots my team put on the other goalie, if recorded.
 A row with no result is a scheduled game.
 """
 
@@ -43,8 +44,9 @@ OVER_40 = "40+"
 OVER_40_TEAM = "Old Navy"
 
 # Shots faced and goals allowed by *other* goalies, by season and league. My own
-# games are left out so I'm not compared with myself. To add a season or the 40+
-# league, add a row; anything missing falls back to the overall average.
+# games are left out so I'm not compared with myself. To add a season, add a row;
+# a missing one falls back to the overall average. The 40+ league isn't here: its
+# average comes from the opponents' shots in the log (see _over_40_totals).
 OTHER_GOALIES = {
     # Goalie_Stats.xlsx: sheet "10" (79 games) and sheet "9B" (75 games).
     ("Fall Winter 24/25", MAIN_LEAGUE): (2009, 259),
@@ -67,7 +69,7 @@ POINTS_PER_GOAL = 10
 
 COLUMNS = [
     "goalie_game_id", "season", "game_date", "game_type", "team", "is_sub",
-    "opponent", "result", "gf", "ga", "sa", "sv", "notes",
+    "opponent", "result", "gf", "ga", "sa", "sv", "opp_sa", "notes",
 ]
 EDITABLE = [column for column in COLUMNS if column != "goalie_game_id"]
 
@@ -126,16 +128,18 @@ def load_games() -> pd.DataFrame:
 
 def _shape(games: pd.DataFrame) -> pd.DataFrame:
     games["game_date"] = pd.to_datetime(games["game_date"])
-    for column in ("gf", "ga", "sa", "sv"):
+    for column in ("gf", "ga", "sa", "sv", "opp_sa"):
         games[column] = pd.to_numeric(games[column]).astype("Int64")
     games["is_sub"] = games["is_sub"].astype(bool)
     games["played"] = games["result"].notna()
     games["role"] = games["team"].where(~games["is_sub"], SUB)
     games["sv_pct"] = (games["sv"] / games["sa"].replace(0, pd.NA)).astype("Float64")
+    leagues = _leagues(games)
+    over_40 = _over_40_totals(games.loc[leagues.eq(OVER_40)])
     ratings = [
-        _rate(season, league, sa, sv) if played else (None, None)
+        _rate(expected_goal_rate(season, league, over_40), sa, sv) if played else (None, None)
         for season, league, sa, sv, played in zip(
-            games["season"], _leagues(games), games["sa"], games["sv"], games["played"]
+            games["season"], leagues, games["sa"], games["sv"], games["played"]
         )
     ]
     games["game_score"] = pd.array([score for score, _ in ratings], dtype="Int64")
@@ -154,13 +158,28 @@ def _leagues(games: pd.DataFrame) -> pd.Series:
     return both.map({True: OVER_40, False: MAIN_LEAGUE})
 
 
-def expected_goal_rate(season: str, league: str) -> float:
+def _over_40_totals(games: pd.DataFrame) -> tuple[int, int]:
+    """Shots faced and goals allowed by the other goalies in 40+ games.
+
+    Only games with ``opp_sa`` recorded count. All seasons are pooled, because
+    one season of this league is a small sample.
+    """
+    known = games.loc[games["played"] & games["opp_sa"].notna()]
+    return int(known["opp_sa"].sum()), int(known["gf"].sum())
+
+
+def expected_goal_rate(
+    season: str, league: str, over_40: tuple[int, int] = (0, 0)
+) -> float:
     """Share of shots an average goalie lets in, for one season and league."""
-    shots, goals = OTHER_GOALIES.get((season, league), (0, 0))
+    if league == OVER_40:
+        shots, goals = over_40
+    else:
+        shots, goals = OTHER_GOALIES.get((season, league), (0, 0))
     return (goals + PRIOR_SHOTS * OVERALL_GOAL_RATE) / (shots + PRIOR_SHOTS)
 
 
-def _rate(season: str, league: str, sa: int, sv: int) -> tuple[int | None, float | None]:
+def _rate(goal_rate: float, sa: int, sv: int) -> tuple[int | None, float | None]:
     """Game score and goals saved above average for one game.
 
     GSAA is the goals an average goalie would allow on the same shots, minus the
@@ -169,7 +188,7 @@ def _rate(season: str, league: str, sa: int, sv: int) -> tuple[int | None, float
     """
     if pd.isna(sa) or pd.isna(sv) or sa == 0:
         return None, None
-    gsaa = float(sa * expected_goal_rate(season, league) - (sa - sv))
+    gsaa = float(sa * goal_rate - (sa - sv))
     score = math.floor(50 + POINTS_PER_GOAL * gsaa + 0.5)
     return min(100, max(0, score)), gsaa
 
@@ -220,6 +239,8 @@ def validate(values: dict) -> list[str]:
         return problems
     if sv > sa:
         problems.append("Saves can't be more than shots against.")
+    if values.get("opp_sa") is not None and values["opp_sa"] < gf:
+        problems.append("Shots for can't be fewer than goals for.")
     expected = {"W": gf > ga, "L": gf < ga, "T": gf == ga, "SOL": gf < ga}
     if result in expected and not expected[result]:
         problems.append(

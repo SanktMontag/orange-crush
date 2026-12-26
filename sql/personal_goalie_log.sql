@@ -21,6 +21,7 @@ create table personal.goalie_game (
   ga          smallint check (ga >= 0),
   sa          smallint check (sa >= 0),
   sv          smallint check (sv >= 0),
+  opp_sa      smallint check (opp_sa >= 0),
   notes       text,
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now(),
@@ -31,6 +32,8 @@ create table personal.goalie_game (
 );
 comment on table personal.goalie_game is
   'Personal goalie game log. result is null for a scheduled game. gf/ga are the final score; sa/sv are this goalie''s shots and saves.';
+comment on column personal.goalie_game.opp_sa is
+  'Shots my team put on the other goalie. Null when not recorded.';
 create index goalie_game_date_idx on personal.goalie_game (game_date);
 
 alter table personal.goalie_game enable row level security;
